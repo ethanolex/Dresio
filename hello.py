@@ -8,49 +8,84 @@ from collections import deque
 from mediapipe.tasks import python
 from mediapipe.tasks.python import vision
 
-# Global variable to store detected hand tracking data from the background thread
 latest_result = None
 
 # ---------------------------------------------------------------------------
-# WHAT TO MEASURE
+# WHAT TO MEASURE (lengths)
 # ---------------------------------------------------------------------------
 MEASURE_ITEMS = [
     ("THUMB LEN",  [(1, 2), (2, 3), (3, 4)]),
     ("INDEX LEN",  [(5, 6), (6, 7), (7, 8)]),
     ("MIDDLE LEN", [(9, 10), (10, 11), (11, 12)]),
-    ("GRIP GAP",   [(4, 8)]),
+    ("GRIP GAP",   [(4, 8)]),          # pose-varying -> stays live
 ]
 
-# Extra straight-line distances that are ALSO stored as global variables
-# var1..var7 for data collection / later use in your code.
 EXTRA_VARS = {
-    "var1": (0, 4),    # Wrist -> Thumb tip
-    "var2": (0, 8),    # Wrist -> Index tip
-    "var3": (0, 16),   # Wrist -> Ring tip
-    "var4": (0, 20),   # Wrist -> Pinky tip
-    "var5": (7, 11),   # Index DIP  -> Middle DIP
-    "var6": (11, 15),  # Middle DIP -> Ring DIP
-    "var7": (15, 19),  # Ring DIP   -> Pinky DIP
+    "var1": (0, 4), "var2": (0, 8), "var3": (0, 16), "var4": (0, 20),
+    "var5": (7, 11), "var6": (11, 15), "var7": (15, 19),
 }
 var1 = var2 = var3 = var4 = var5 = var6 = var7 = None
 
-# Append the var items to the measurement list
 MEASURE_ITEMS += [(name, [(i, j)]) for name, (i, j) in EXTRA_VARS.items()]
 
-DRAW_EXTRA_ON_SCREEN = True   # set False if the var overlays clutter the view
+# ---------------------------------------------------------------------------
+# WHAT TO MEASURE (angles)
+# ---------------------------------------------------------------------------
+ANGLE_ITEMS = [
+    ("THUMB MCP",  (1, 2, 3)),
+    ("THUMB IP",   (2, 3, 4)),
+    ("INDEX MCP",  (0, 5, 6)),
+    ("INDEX PIP",  (5, 6, 7)),
+    ("INDEX DIP",  (6, 7, 8)),
+    ("MIDDLE PIP", (9, 10, 11)),
+    ("RING PIP",   (13, 14, 15)),
+    ("PINKY PIP",  (17, 18, 19)),
+]
 
-# Calibration reference: sum of middle-finger bone segments (pose-invariant).
+DRAW_EXTRA_ON_SCREEN = True
+DRAW_ANGLES_ON_SCREEN = True
+
+# ---------------------------------------------------------------------------
+# RIGID-BONE MODEL
+# ---------------------------------------------------------------------------
+# Bones (consecutive joints) are anatomically constant-length: after
+# calibration their length is LOCKED and only direction is solved per frame.
+FINGER_CHAINS = [
+    [0, 1, 2, 3, 4], [0, 5, 6, 7, 8], [0, 9, 10, 11, 12],
+    [0, 13, 14, 15, 16], [0, 17, 18, 19, 20],
+]
+RIGID_EDGES = set()
+for _chain in FINGER_CHAINS:
+    for _a, _b in zip(_chain, _chain[1:]):
+        RIGID_EDGES.add((_a, _b))
+RIGID_EDGES |= {(5, 9), (9, 13), (13, 17)}      # palm cross-bones
+
+# Calibration routine
+CALIBRATION_SECONDS = 6
 CALIBRATION_SEGMENTS = [(9, 10), (10, 11), (11, 12)]
-KNOWN_LENGTH_CM = 9.5          # <- your ruler measurement
-ENABLE_CALIBRATION = True
+KNOWN_LENGTH_CM = 7.5        # ruler length of CALIBRATION_SEGMENTS
 
-# --- Accuracy / gating settings ---------------------------------------------
+# Tracking-failure detector (raw vs calibrated)
+MAX_DEVIATION = 0.25
+
+# Live (non-rigid) measurement + angle settings
 SMOOTHING_WINDOW = 15
 MAX_CV = 0.05
 MIN_VISIBILITY = 0.5
+MAX_ANGLE_STD_DEG = 3.0
+MIN_ANGLE_OBSERVABILITY = 0.5
+
 PRINT_INTERVAL = 1.0
 last_print_time = 0.0
 measure_history = {}
+
+# Calibration state
+calibrating = False
+calib_start = 0.0
+calib_buffers = {}
+calibrated_cm = {}
+live_scale = 1.0
+is_calibrated = False
 
 
 def tracking_callback(result, output_image, timestamp_ms):
@@ -66,6 +101,29 @@ def segments_length(world_landmarks, segments):
     return sum(dist3d(world_landmarks[i], world_landmarks[j]) for i, j in segments)
 
 
+def angle_deg(wl, a, b, c):
+    v1 = (wl[a].x - wl[b].x, wl[a].y - wl[b].y, wl[a].z - wl[b].z)
+    v2 = (wl[c].x - wl[b].x, wl[c].y - wl[b].y, wl[c].z - wl[b].z)
+    n1 = math.sqrt(v1[0]**2 + v1[1]**2 + v1[2]**2)
+    n2 = math.sqrt(v2[0]**2 + v2[1]**2 + v2[2]**2)
+    if n1 < 1e-9 or n2 < 1e-9:
+        return None
+    cosang = (v1[0]*v2[0] + v1[1]*v2[1] + v1[2]*v2[2]) / (n1 * n2)
+    return math.degrees(math.acos(max(-1.0, min(1.0, cosang))))
+
+
+def angle_observability(wl, a, b, c):
+    v1 = (wl[a].x - wl[b].x, wl[a].y - wl[b].y, wl[a].z - wl[b].z)
+    v2 = (wl[c].x - wl[b].x, wl[c].y - wl[b].y, wl[c].z - wl[b].z)
+    cx = v1[1]*v2[2] - v1[2]*v2[1]
+    cy = v1[2]*v2[0] - v1[0]*v2[2]
+    cz = v1[0]*v2[1] - v1[1]*v2[0]
+    ln = math.sqrt(cx*cx + cy*cy + cz*cz)
+    if ln < 1e-6:
+        return 1.0
+    return abs(cz) / ln
+
+
 def visibility_ok(hand_landmarks, segments):
     idxs = {i for i, _ in segments} | {j for _, j in segments}
     vis = []
@@ -73,6 +131,35 @@ def visibility_ok(hand_landmarks, segments):
         v = getattr(hand_landmarks[i], "visibility", None)
         vis.append(1.0 if v is None else v)
     return (sum(vis) / len(vis)) >= MIN_VISIBILITY
+
+
+def start_calibration():
+    global calibrating, calib_start, calib_buffers
+    calib_buffers = {edge: deque() for edge in RIGID_EDGES}
+    calib_start = time.time()
+    calibrating = True
+    print("Calibration: show ONE hand, hold still, palm to camera...")
+
+
+def finalize_calibration():
+    global calibrating, is_calibrated, live_scale, calibrated_cm
+    cal_med = {}
+    for edge, buf in calib_buffers.items():
+        if len(buf) >= 10:
+            cal_med[edge] = statistics.median(buf)
+    calibrating = False
+    if not cal_med:
+        print("Calibration failed - no hand samples collected.")
+        return
+    ref_m = sum(cal_med.get(s, 0.0) for s in CALIBRATION_SEGMENTS)
+    if ref_m > 1e-6:
+        live_scale = KNOWN_LENGTH_CM / (ref_m * 100.0)
+    calibrated_cm.clear()
+    for e, m in cal_med.items():
+        calibrated_cm[e] = m * 100.0 * live_scale
+    is_calibrated = True
+    print(f"Calibration complete: {len(calibrated_cm)} bone lengths locked "
+          f"(cm scale {live_scale:.3f}). Press 'c' any time to redo.")
 
 
 def draw_landmarks(img, detection_result):
@@ -108,51 +195,127 @@ def draw_landmarks(img, detection_result):
 
         handedness = detection_result.handedness[hand_idx - 1][0].category_name
 
-        # ---- Pose-invariant calibration scale ----
-        scale = 1.0
-        if ENABLE_CALIBRATION:
-            ref_m = segments_length(world_landmarks, CALIBRATION_SEGMENTS)
-            if ref_m > 1e-6:
-                scale = KNOWN_LENGTH_CM / (ref_m * 100.0)
+        # ---- Calibration sample collection (first hand only) ----
+        if calibrating and hand_idx == 1:
+            for (i, j) in RIGID_EDGES:
+                calib_buffers[(i, j)].append(
+                    dist3d(world_landmarks[i], world_landmarks[j]))
 
-        # ---- Measurements with visibility + stability gates ----
+        # ---- Lengths ----
         for name, segments in MEASURE_ITEMS:
             if not visibility_ok(hand_landmarks, segments):
                 if should_print:
                     print_lines.append(f"{handedness} | {name}: occluded")
                 continue
 
-            raw_cm = segments_length(world_landmarks, segments) * 100.0 * scale
+            raw_cm = segments_length(world_landmarks, segments) * 100.0 * live_scale
+            rigid = is_calibrated and all(s in calibrated_cm for s in segments)
 
-            key = (handedness, name)
-            hist = measure_history.setdefault(key, deque(maxlen=SMOOTHING_WINDOW))
-            hist.append(raw_cm)
+            if rigid:
+                # Locked anatomical length; raw is only a health signal.
+                value = sum(calibrated_cm[s] for s in segments)
+                dev = abs(raw_cm - value) / value if value > 0 else 1.0
+                stable = dev <= MAX_DEVIATION
+                tag = "verified" if stable else f"track bad ({dev:.0%} dev)"
+            else:
+                # Pose-varying (or pre-calibration): live smoothed measurement.
+                key = (handedness, name)
+                hist = measure_history.setdefault(key, deque(maxlen=SMOOTHING_WINDOW))
+                hist.append(raw_cm)
+                value = statistics.median(hist)
+                stable = False
+                if value > 0 and len(hist) >= 5:
+                    stable = (statistics.stdev(hist) / value) <= MAX_CV
+                tag = "stable" if stable else "stabilizing"
 
-            med = statistics.median(hist)
-            stable = False
-            if med > 0 and len(hist) >= 5:
-                stable = (statistics.stdev(hist) / med) <= MAX_CV
-
-            # ---- Store stable values into var1..var7 (first detected hand) ----
             if hand_idx == 1 and stable and name in EXTRA_VARS:
-                globals()[name] = med
+                globals()[name] = value
 
-            # ---- On-screen drawing ----
             if DRAW_EXTRA_ON_SCREEN or name not in EXTRA_VARS:
                 color = (0, 255, 0) if stable else (0, 165, 255)
                 for s, e in segments:
                     p1, p2 = hand_landmarks[s], hand_landmarks[e]
                     cv2.line(img, (int(p1.x * w), int(p1.y * h)),
                              (int(p2.x * w), int(p2.y * h)), color, 2)
-
                 tip = hand_landmarks[segments[-1][1]]
-                label = f"{name}: {med:.1f} cm" + ("" if stable else " *")
+                label = f"{name}: {value:.1f} cm" + ("" if stable else " *")
                 cv2.putText(img, label, (int(tip.x * w) + 10, int(tip.y * h) - 10),
                             cv2.FONT_HERSHEY_SIMPLEX, 0.55, color, 2, cv2.LINE_AA)
 
             if should_print:
-                tag = "stable" if stable else "stabilizing"
-                print_lines.append(f"{handedness} | {name}: {med:.2f} cm [{tag}]")
+                print_lines.append(f"{handedness} | {name}: {value:.2f} cm [{tag}]")
+
+        # ---- Angles (live direction vectors, gated by bone health) ----
+        for name, (a, b, c) in ANGLE_ITEMS:
+            if not visibility_ok(hand_landmarks, [(a, b), (b, c)]):
+                if should_print:
+                    print_lines.append(f"{handedness} | {name}: occluded")
+                continue
+
+            obs = angle_observability(world_landmarks, a, b, c)
+            if obs < MIN_ANGLE_OBSERVABILITY:
+                if should_print:
+                    print_lines.append(f"{handedness} | {name}: poor view")
+                continue
+
+            # Trust the direction vectors only if adjacent bone lengths are
+            # close to their calibrated constants.
+            healthy = True
+            for e in ((a, b), (b, c)):
+                if e in calibrated_cm:
+                    live_e = dist3d(world_landmarks[e[0]],
+                                    world_landmarks[e[1]]) * 100.0 * live_scale
+                    if abs(live_e - calibrated_cm[e]) / calibrated_cm[e] > MAX_DEVIATION:
+                        healthy = False
+
+            raw = angle_deg(world_landmarks, a, b, c)
+            if raw is None:
+                continue
+
+            key = (handedness, name)
+            hist = measure_history.setdefault(key, deque(maxlen=SMOOTHING_WINDOW))
+            if healthy:
+                hist.append(raw)
+
+            if not hist:
+                continue
+
+            med = statistics.median(hist)
+            stable = healthy and len(hist) >= 5 and \
+                statistics.stdev(hist) <= MAX_ANGLE_STD_DEG
+
+            if DRAW_ANGLES_ON_SCREEN:
+                color = (255, 0, 255) if stable else (0, 165, 255)
+                pa, pb, pc = hand_landmarks[a], hand_landmarks[b], hand_landmarks[c]
+                pta = (int(pa.x * w), int(pa.y * h))
+                ptb = (int(pb.x * w), int(pb.y * h))
+                ptc = (int(pc.x * w), int(pc.y * h))
+                cv2.line(img, pta, ptb, color, 2)
+                cv2.line(img, ptb, ptc, color, 2)
+                label = f"{name}: {med:.0f} deg" + ("" if stable else " *")
+                cv2.putText(img, label, (ptb[0] + 10, ptb[1] + 15),
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.5, color, 2, cv2.LINE_AA)
+
+            if should_print:
+                if not healthy:
+                    tag = "tracking"
+                elif stable:
+                    tag = "stable"
+                else:
+                    tag = "stabilizing"
+                print_lines.append(f"{handedness} | {name}: {med:.1f} deg [{tag}]")
+
+    # ---- Calibration timing + HUD ----
+    if calibrating:
+        if now - calib_start >= CALIBRATION_SECONDS:
+            finalize_calibration()
+        else:
+            remaining = CALIBRATION_SECONDS - (now - calib_start)
+            cv2.putText(img, f"CALIBRATING - hold still ({remaining:.0f}s)",
+                        (20, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 0, 255), 2)
+    elif not is_calibrated:
+        cv2.putText(img, "Press 'c' to calibrate", (20, 30),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 255), 2)
 
     if should_print:
         last_print_time = now
@@ -160,8 +323,6 @@ def draw_landmarks(img, detection_result):
             print("-" * 60)
             print("\n".join(print_lines))
 
-        # Machine-readable line for data collection:
-        # CSV,var1,var2,var3,var4,var5,var6,var7
         vals = [globals()[f"var{i}"] for i in range(1, 8)]
         if any(v is not None for v in vals):
             print("CSV," + ",".join(f"{v:.2f}" if v is not None else "" for v in vals))
@@ -179,6 +340,9 @@ def main():
     cap = cv2.VideoCapture(0)
     cap.set(3, 1280)
     cap.set(4, 720)
+
+    print("Press 'c' to calibrate (one hand, hold still, palm to camera).")
+    print("Press 'q' to quit.")
 
     with vision.HandLandmarker.create_from_options(options) as landmarker:
         while True:
@@ -205,8 +369,11 @@ def main():
 
             cv2.imshow("Image", img)
 
-            if cv2.waitKey(1) & 0xFF == ord('q'):
+            key = cv2.waitKey(1) & 0xFF
+            if key == ord('q'):
                 break
+            if key == ord('c') and not calibrating:
+                start_calibration()
 
     cap.release()
     cv2.destroyAllWindows()

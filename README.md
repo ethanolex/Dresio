@@ -6,8 +6,6 @@
 
 Calibration must be done per session/person 
 
-# Grasp recognition
-
 ## Grasp classes
    * '0': no_pen 
    * '1': dynamic_tripod

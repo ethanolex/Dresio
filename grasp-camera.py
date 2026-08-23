@@ -3,7 +3,9 @@ import mediapipe as mp
 import time
 import math
 import statistics
-from collections import deque
+import csv as csv_lib
+from collections import deque, Counter
+from pathlib import Path
 
 from mediapipe.tasks import python
 from mediapipe.tasks.python import vision
@@ -17,7 +19,7 @@ MEASURE_ITEMS = [
     ("THUMB LEN",  [(1, 2), (2, 3), (3, 4)]),
     ("INDEX LEN",  [(5, 6), (6, 7), (7, 8)]),
     ("MIDDLE LEN", [(9, 10), (10, 11), (11, 12)]),
-    ("GRIP GAP",   [(4, 8)]),          # pose-varying -> stays live
+    ("GRIP GAP",   [(4, 8)]),
 ]
 
 EXTRA_VARS = {
@@ -46,10 +48,42 @@ DRAW_EXTRA_ON_SCREEN = True
 DRAW_ANGLES_ON_SCREEN = True
 
 # ---------------------------------------------------------------------------
+# GRASP CLASSIFICATION: classes, recording, model
+# ---------------------------------------------------------------------------
+GRASP_CLASSES = {
+    ord('1'): "dynamic_tripod",
+    ord('2'): "lateral_quadrupod",
+    ord('3'): "transpalmar",
+    ord('4'): "digital",
+    ord('0'): "no_pen",
+}
+
+BASE_DIR = Path(__file__).resolve().parent
+DATA_DIR = BASE_DIR / "grasp_data"
+MODEL_PATH = BASE_DIR / "grasp_model.joblib"
+
+# Feature vector = smoothed angles + size-normalized var distances
+FEATURE_NAMES = ([f"ang_{n.replace(' ', '_')}" for n, _ in ANGLE_ITEMS] +
+                 [f"ratio_{n}" for n in EXTRA_VARS])
+
+# Relaxed gates used ONLY while recording (ML needs consistency, not metrology)
+REC_MAX_CV = 0.10
+REC_MAX_ANGLE_STD_DEG = 6.0
+REC_MIN_ANGLE_OBSERVABILITY = 0.25
+
+LOG_INTERVAL = 0.1          # record at 10 Hz
+recording_label = None
+last_log_time = 0.0
+csv_writer = None
+session_id = ""
+
+model_bundle = None
+inference_on = False
+vote_history = deque()      # (time, prediction) for 1 s majority vote
+
+# ---------------------------------------------------------------------------
 # RIGID-BONE MODEL
 # ---------------------------------------------------------------------------
-# Bones (consecutive joints) are anatomically constant-length: after
-# calibration their length is LOCKED and only direction is solved per frame.
 FINGER_CHAINS = [
     [0, 1, 2, 3, 4], [0, 5, 6, 7, 8], [0, 9, 10, 11, 12],
     [0, 13, 14, 15, 16], [0, 17, 18, 19, 20],
@@ -58,17 +92,13 @@ RIGID_EDGES = set()
 for _chain in FINGER_CHAINS:
     for _a, _b in zip(_chain, _chain[1:]):
         RIGID_EDGES.add((_a, _b))
-RIGID_EDGES |= {(5, 9), (9, 13), (13, 17)}      # palm cross-bones
+RIGID_EDGES |= {(5, 9), (9, 13), (13, 17)}
 
-# Calibration routine
 CALIBRATION_SECONDS = 6
 CALIBRATION_SEGMENTS = [(9, 10), (10, 11), (11, 12)]
-KNOWN_LENGTH_CM = 7.5        # ruler length of CALIBRATION_SEGMENTS
-
-# Tracking-failure detector (raw vs calibrated)
+KNOWN_LENGTH_CM = 9.5
 MAX_DEVIATION = 0.25
 
-# Live (non-rigid) measurement + angle settings
 SMOOTHING_WINDOW = 15
 MAX_CV = 0.05
 MIN_VISIBILITY = 0.5
@@ -79,7 +109,6 @@ PRINT_INTERVAL = 1.0
 last_print_time = 0.0
 measure_history = {}
 
-# Calibration state
 calibrating = False
 calib_start = 0.0
 calib_buffers = {}
@@ -158,12 +187,11 @@ def finalize_calibration():
     for e, m in cal_med.items():
         calibrated_cm[e] = m * 100.0 * live_scale
     is_calibrated = True
-    print(f"Calibration complete: {len(calibrated_cm)} bone lengths locked "
-          f"(cm scale {live_scale:.3f}). Press 'c' any time to redo.")
+    print(f"Calibration complete: {len(calibrated_cm)} bone lengths locked.")
 
 
 def draw_landmarks(img, detection_result):
-    global last_print_time
+    global last_print_time, last_log_time
 
     if not detection_result or not detection_result.hand_landmarks:
         return
@@ -173,11 +201,18 @@ def draw_landmarks(img, detection_result):
     should_print = (now - last_print_time) >= PRINT_INTERVAL
     print_lines = []
 
+    frame_vals = {}   # feature name -> value (hand 1 only)
+    frame_ok = True   # all features stable/healthy this frame
+
+    eff_max_cv = REC_MAX_CV if recording_label else MAX_CV
+    eff_angle_std = REC_MAX_ANGLE_STD_DEG if recording_label else MAX_ANGLE_STD_DEG
+    eff_obs = REC_MIN_ANGLE_OBSERVABILITY if recording_label else MIN_ANGLE_OBSERVABILITY
+    ok_count = 0
+
     for hand_idx, (hand_landmarks, world_landmarks) in enumerate(
         zip(detection_result.hand_landmarks, detection_result.hand_world_landmarks),
         start=1,
     ):
-        # Dots + skeleton
         for lm in hand_landmarks:
             cv2.circle(img, (int(lm.x * w), int(lm.y * h)), 5, (0, 255, 0), cv2.FILLED)
 
@@ -194,8 +229,8 @@ def draw_landmarks(img, detection_result):
                      (int(p2.x * w), int(p2.y * h)), (255, 0, 0), 2)
 
         handedness = detection_result.handedness[hand_idx - 1][0].category_name
+        ref_cm = segments_length(world_landmarks, CALIBRATION_SEGMENTS) * 100.0 * live_scale
 
-        # ---- Calibration sample collection (first hand only) ----
         if calibrating and hand_idx == 1:
             for (i, j) in RIGID_EDGES:
                 calib_buffers[(i, j)].append(
@@ -204,6 +239,8 @@ def draw_landmarks(img, detection_result):
         # ---- Lengths ----
         for name, segments in MEASURE_ITEMS:
             if not visibility_ok(hand_landmarks, segments):
+                if hand_idx == 1 and name in EXTRA_VARS:
+                    frame_ok = False
                 if should_print:
                     print_lines.append(f"{handedness} | {name}: occluded")
                 continue
@@ -212,24 +249,29 @@ def draw_landmarks(img, detection_result):
             rigid = is_calibrated and all(s in calibrated_cm for s in segments)
 
             if rigid:
-                # Locked anatomical length; raw is only a health signal.
                 value = sum(calibrated_cm[s] for s in segments)
                 dev = abs(raw_cm - value) / value if value > 0 else 1.0
                 stable = dev <= MAX_DEVIATION
                 tag = "verified" if stable else f"track bad ({dev:.0%} dev)"
             else:
-                # Pose-varying (or pre-calibration): live smoothed measurement.
                 key = (handedness, name)
                 hist = measure_history.setdefault(key, deque(maxlen=SMOOTHING_WINDOW))
                 hist.append(raw_cm)
                 value = statistics.median(hist)
                 stable = False
                 if value > 0 and len(hist) >= 5:
-                    stable = (statistics.stdev(hist) / value) <= MAX_CV
+                    stable = (statistics.stdev(hist) / value) <= eff_max_cv
                 tag = "stable" if stable else "stabilizing"
 
             if hand_idx == 1 and stable and name in EXTRA_VARS:
                 globals()[name] = value
+
+            if hand_idx == 1 and name in EXTRA_VARS:
+                if ref_cm > 1e-6:
+                    frame_vals[f"ratio_{name}"] = value / ref_cm
+                frame_ok = frame_ok and stable
+                if stable:
+                    ok_count += 1
 
             if DRAW_EXTRA_ON_SCREEN or name not in EXTRA_VARS:
                 color = (0, 255, 0) if stable else (0, 165, 255)
@@ -245,21 +287,24 @@ def draw_landmarks(img, detection_result):
             if should_print:
                 print_lines.append(f"{handedness} | {name}: {value:.2f} cm [{tag}]")
 
-        # ---- Angles (live direction vectors, gated by bone health) ----
+        # ---- Angles ----
         for name, (a, b, c) in ANGLE_ITEMS:
+            fname = f"ang_{name.replace(' ', '_')}"
             if not visibility_ok(hand_landmarks, [(a, b), (b, c)]):
+                if hand_idx == 1:
+                    frame_ok = False
                 if should_print:
                     print_lines.append(f"{handedness} | {name}: occluded")
                 continue
 
             obs = angle_observability(world_landmarks, a, b, c)
-            if obs < MIN_ANGLE_OBSERVABILITY:
+            if obs < eff_obs:
+                if hand_idx == 1:
+                    frame_ok = False
                 if should_print:
                     print_lines.append(f"{handedness} | {name}: poor view")
                 continue
 
-            # Trust the direction vectors only if adjacent bone lengths are
-            # close to their calibrated constants.
             healthy = True
             for e in ((a, b), (b, c)):
                 if e in calibrated_cm:
@@ -270,6 +315,8 @@ def draw_landmarks(img, detection_result):
 
             raw = angle_deg(world_landmarks, a, b, c)
             if raw is None:
+                if hand_idx == 1:
+                    frame_ok = False
                 continue
 
             key = (handedness, name)
@@ -278,11 +325,19 @@ def draw_landmarks(img, detection_result):
                 hist.append(raw)
 
             if not hist:
+                if hand_idx == 1:
+                    frame_ok = False
                 continue
 
             med = statistics.median(hist)
             stable = healthy and len(hist) >= 5 and \
-                statistics.stdev(hist) <= MAX_ANGLE_STD_DEG
+                statistics.stdev(hist) <= eff_angle_std
+
+            if hand_idx == 1:
+                frame_vals[fname] = med
+                frame_ok = frame_ok and stable
+                if stable:
+                    ok_count += 1
 
             if DRAW_ANGLES_ON_SCREEN:
                 color = (255, 0, 255) if stable else (0, 165, 255)
@@ -305,6 +360,23 @@ def draw_landmarks(img, detection_result):
                     tag = "stabilizing"
                 print_lines.append(f"{handedness} | {name}: {med:.1f} deg [{tag}]")
 
+        # ---- Hand 1: recording + inference from gated features ----
+        if hand_idx == 1 and frame_ok and len(frame_vals) == len(FEATURE_NAMES):
+            vec = [frame_vals[n] for n in FEATURE_NAMES]
+
+            if recording_label and csv_writer is not None and \
+                    now - last_log_time >= LOG_INTERVAL:
+                last_log_time = now
+                csv_writer.writerow(
+                    [session_id, f"{now:.3f}", recording_label] +
+                    [f"{v:.4f}" for v in vec])
+                csv_writer_file.flush()
+
+            if model_bundle is not None and inference_on:
+                pred = model_bundle["model"].predict(
+                    model_bundle["scaler"].transform([vec]))[0]
+                vote_history.append((now, pred))
+
     # ---- Calibration timing + HUD ----
     if calibrating:
         if now - calib_start >= CALIBRATION_SECONDS:
@@ -317,11 +389,30 @@ def draw_landmarks(img, detection_result):
         cv2.putText(img, "Press 'c' to calibrate", (20, 30),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 255), 2)
 
+    while vote_history and now - vote_history[0][0] > 1.0:
+        vote_history.popleft()
+    grasp_vote = Counter(v for _, v in vote_history).most_common(1)[0][0] \
+        if vote_history else None
+
+    if grasp_vote is not None and inference_on:
+        cv2.putText(img, f"GRASP: {grasp_vote}", (20, 60),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 255), 2)
+
+    if recording_label:
+        cv2.putText(img, f"RECORDING: {recording_label} (same key stops)",
+                    (20, h - 40), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 255), 2)
+        cv2.putText(img, f"stable features: {ok_count}/{len(FEATURE_NAMES)}",
+                    (20, h - 15), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 255), 2)
+
     if should_print:
         last_print_time = now
         if print_lines:
             print("-" * 60)
             print("\n".join(print_lines))
+        if recording_label:
+            print(f"[recording: {recording_label}]")
+        if grasp_vote is not None and inference_on:
+            print(f"[grasp: {grasp_vote}]")
 
         vals = [globals()[f"var{i}"] for i in range(1, 8)]
         if any(v is not None for v in vals):
@@ -329,6 +420,9 @@ def draw_landmarks(img, detection_result):
 
 
 def main():
+    global model_bundle, inference_on, csv_writer, csv_writer_file, session_id, \
+        recording_label
+
     base_options = python.BaseOptions(model_asset_path='hand_landmarker.task')
     options = vision.HandLandmarkerOptions(
         base_options=base_options,
@@ -337,43 +431,74 @@ def main():
         result_callback=tracking_callback
     )
 
+    # Session CSV for classifier training data
+    DATA_DIR.mkdir(exist_ok=True)
+    session_id = time.strftime("%Y%m%d_%H%M%S")
+    csv_writer_file = open(DATA_DIR / f"session_{session_id}.csv", "w", newline="")
+    csv_writer = csv_lib.writer(csv_writer_file)
+    csv_writer.writerow(["session_id", "timestamp", "label"] + FEATURE_NAMES)
+
+    # Load trained grasp model if present
+    if MODEL_PATH.exists():
+        try:
+            import joblib
+            model_bundle = joblib.load(MODEL_PATH)
+            if model_bundle.get("features") != FEATURE_NAMES:
+                print("WARNING: model feature list mismatch - inference disabled.")
+                model_bundle = None
+            else:
+                inference_on = True
+                print("Loaded grasp model; classes:", model_bundle["classes"])
+        except Exception as e:
+            print("Model load failed:", e)
+
+    print("Keys: 1-4/0 = record grasp class, m = toggle inference, "
+          "c = calibrate, q = quit")
+
     cap = cv2.VideoCapture(0)
     cap.set(3, 1280)
     cap.set(4, 720)
 
-    print("Press 'c' to calibrate (one hand, hold still, palm to camera).")
-    print("Press 'q' to quit.")
-
-    with vision.HandLandmarker.create_from_options(options) as landmarker:
-        while True:
-            attempt = 0
-            success, img = cap.read()
-            while not success and attempt < 5:
-                time.sleep(0.2)
+    try:
+        with vision.HandLandmarker.create_from_options(options) as landmarker:
+            while True:
+                attempt = 0
                 success, img = cap.read()
-                attempt += 1
-            if not success:
-                print("Failed to capture image after 5 attempts.")
-                break
+                while not success and attempt < 5:
+                    time.sleep(0.2)
+                    success, img = cap.read()
+                    attempt += 1
+                if not success:
+                    print("Failed to capture image after 5 attempts.")
+                    break
 
-            img = cv2.flip(img, 1)
+                img = cv2.flip(img, 1)
 
-            mp_image = mp.Image(image_format=mp.ImageFormat.SRGB,
-                                data=cv2.cvtColor(img, cv2.COLOR_BGR2RGB))
+                mp_image = mp.Image(image_format=mp.ImageFormat.SRGB,
+                                    data=cv2.cvtColor(img, cv2.COLOR_BGR2RGB))
 
-            timestamp_ms = int(time.time() * 1000)
-            landmarker.detect_async(mp_image, timestamp_ms)
+                timestamp_ms = int(time.time() * 1000)
+                landmarker.detect_async(mp_image, timestamp_ms)
 
-            if latest_result:
-                draw_landmarks(img, latest_result)
+                if latest_result:
+                    draw_landmarks(img, latest_result)
 
-            cv2.imshow("Image", img)
+                cv2.imshow("Image", img)
 
-            key = cv2.waitKey(1) & 0xFF
-            if key == ord('q'):
-                break
-            if key == ord('c') and not calibrating:
-                start_calibration()
+                key = cv2.waitKey(1) & 0xFF
+                if key == ord('q'):
+                    break
+                if key == ord('c') and not calibrating:
+                    start_calibration()
+                if key == ord('m') and model_bundle is not None:
+                    inference_on = not inference_on
+                    print("Inference", "ON" if inference_on else "OFF")
+                if key in GRASP_CLASSES:
+                    lbl = GRASP_CLASSES[key]
+                    recording_label = lbl if recording_label != lbl else None
+                    print("Recording:", recording_label or "stopped")
+    finally:
+        csv_writer_file.close()
 
     cap.release()
     cv2.destroyAllWindows()

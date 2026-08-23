@@ -6,6 +6,8 @@
 
 Calibration must be done per session/person 
 
+# Grasp recognition
+
 ## Grasp classes
    * '0': no_pen 
    * '1': dynamic_tripod
@@ -16,7 +18,8 @@ Calibration must be done per session/person
 ## Machine learning and training sessions
 
 1. Run grasp-camera.py, pressing ‘c’ to calibrate
-2. To record data for a grasp:Hold the grasp position
+2. To record data for a grasp:
+    * Hold the grasp position
     * Press the corresponding key (0-4) as shown above to enter recording mode, keeping still for a few seconds 
     * Vary the orientation, distance from camera, pen, etc. between the bursts and record more (so that variations of the grasp can also be recognised)
     * Press the same key to stop

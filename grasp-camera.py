@@ -69,7 +69,7 @@ FEATURE_NAMES = ([f"ang_{n.replace(' ', '_')}" for n, _ in ANGLE_ITEMS] +
 # Relaxed gates used ONLY while recording (ML needs consistency, not metrology)
 REC_MAX_CV = 0.10
 REC_MAX_ANGLE_STD_DEG = 6.0
-REC_MIN_ANGLE_OBSERVABILITY = 0.25
+REC_MIN_ANGLE_OBSERVABILITY = 0.0
 
 LOG_INTERVAL = 0.1          # record at 10 Hz
 recording_label = None
@@ -96,7 +96,7 @@ RIGID_EDGES |= {(5, 9), (9, 13), (13, 17)}
 
 CALIBRATION_SECONDS = 6
 CALIBRATION_SEGMENTS = [(9, 10), (10, 11), (11, 12)]
-KNOWN_LENGTH_CM = 9.5
+KNOWN_LENGTH_CM = 7.3
 MAX_DEVIATION = 0.25
 
 SMOOTHING_WINDOW = 15
@@ -204,9 +204,11 @@ def draw_landmarks(img, detection_result):
     frame_vals = {}   # feature name -> value (hand 1 only)
     frame_ok = True   # all features stable/healthy this frame
 
-    eff_max_cv = REC_MAX_CV if recording_label else MAX_CV
-    eff_angle_std = REC_MAX_ANGLE_STD_DEG if recording_label else MAX_ANGLE_STD_DEG
-    eff_obs = REC_MIN_ANGLE_OBSERVABILITY if recording_label else MIN_ANGLE_OBSERVABILITY
+    relaxed = (recording_label is not None) or \
+            (model_bundle is not None and inference_on)
+    eff_max_cv = REC_MAX_CV if relaxed else MAX_CV
+    eff_angle_std = REC_MAX_ANGLE_STD_DEG if relaxed else MAX_ANGLE_STD_DEG
+    eff_obs = REC_MIN_ANGLE_OBSERVABILITY if relaxed else MIN_ANGLE_OBSERVABILITY
     ok_count = 0
 
     for hand_idx, (hand_landmarks, world_landmarks) in enumerate(
@@ -394,10 +396,14 @@ def draw_landmarks(img, detection_result):
     grasp_vote = Counter(v for _, v in vote_history).most_common(1)[0][0] \
         if vote_history else None
 
-    if grasp_vote is not None and inference_on:
-        cv2.putText(img, f"GRASP: {grasp_vote}", (20, 60),
-                    cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 255), 2)
-
+    if model_bundle is not None and inference_on:
+        if grasp_vote is not None:
+            text, color = f"GRASP: {grasp_vote}", (255, 255, 255)
+        else:
+            text, color = (f"GRASP: -- (stable {ok_count}/{len(FEATURE_NAMES)})",
+                           (0, 165, 255))
+        cv2.putText(img, text, (20, 60), cv2.FONT_HERSHEY_SIMPLEX, 0.7, color, 2)
+    
     if recording_label:
         cv2.putText(img, f"RECORDING: {recording_label} (same key stops)",
                     (20, h - 40), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 255), 2)

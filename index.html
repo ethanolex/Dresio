@@ -1,0 +1,1023 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Pen Grasp Analyzer</title>
+  <!-- Font Awesome -->
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0-beta3/css/all.min.css" />
+  <style>
+    /* ----- theme variables (dark default) ----- */
+    :root {
+      --bg-body: #0e0e12;
+      --bg-surface: #14141b;
+      --bg-surface2: #18181f;
+      --bg-surface3: #1c1c26;
+      --bg-surface4: #23232c;
+      --bg-input: #0f0f18;
+      --bg-btn: #24242e;
+      --bg-btn-hover: #2f2f3d;
+      --border-color: #282832;
+      --border-light: #383846;
+      --text-primary: #e8e8f0;
+      --text-secondary: #b4bccf;
+      --text-muted: #8690b0;
+      --text-accent: #c8cef0;
+      --shadow: 0 20px 40px -12px rgba(0,0,0,0.7);
+      --shadow-sm: 0 2px 6px rgba(0,0,0,0.5);
+      --accent: #7a8ad6;
+      --accent-bg: #4a4f8a;
+      --accent-hover: #5b63b0;
+      --danger: #912a3a;
+      --danger-hover: #b03a4c;
+      --recording: #ff7b8a;
+      --hud-text: #f0f4ff;
+      --canvas-overlay: rgba(0,0,0,0.7);
+      --pill-bg: #23232c;
+      --badge-bg: #25252e;
+      --input-border: #3d3d54;
+    }
+
+    /* light theme */
+    [data-theme="light"] {
+      --bg-body: #f2f4f8;
+      --bg-surface: #ffffff;
+      --bg-surface2: #f0f2f6;
+      --bg-surface3: #e8ecf2;
+      --bg-surface4: #dfe3ea;
+      --bg-input: #ffffff;
+      --bg-btn: #e2e6ef;
+      --bg-btn-hover: #d0d6e2;
+      --border-color: #d0d6e0;
+      --border-light: #b8c0cc;
+      --text-primary: #1a1c26;
+      --text-secondary: #3d4252;
+      --text-muted: #5a6078;
+      --text-accent: #2a2e42;
+      --shadow: 0 20px 40px -12px rgba(0,0,0,0.15);
+      --shadow-sm: 0 2px 6px rgba(0,0,0,0.08);
+      --accent: #5a6fb8;
+      --accent-bg: #4a5faa;
+      --accent-hover: #3d5090;
+      --danger: #b03a4c;
+      --danger-hover: #8f2a3a;
+      --recording: #d94a5a;
+      --hud-text: #1a1c26;
+      --canvas-overlay: rgba(255,255,255,0.85);
+      --pill-bg: #e8ecf2;
+      --badge-bg: #dfe3ea;
+      --input-border: #b0b8c8;
+    }
+
+    /* ----- base styles ----- */
+    * {
+      margin: 0;
+      padding: 0;
+      box-sizing: border-box;
+    }
+    body {
+      font-family: 'Inter', system-ui, -apple-system, sans-serif;
+      background: var(--bg-body);
+      color: var(--text-primary);
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      padding: 20px 16px 40px;
+      transition: background 0.25s, color 0.25s;
+    }
+    .app-container {
+      max-width: 1100px;
+      width: 100%;
+    }
+
+    /* header */
+    .app-header {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 18px;
+      border-bottom: 1px solid var(--border-color);
+      padding-bottom: 14px;
+      transition: border-color 0.25s;
+    }
+    .app-header h1 {
+      font-weight: 600;
+      font-size: 1.9rem;
+      letter-spacing: -0.02em;
+      background: linear-gradient(135deg, #b0b8ff, #a78bfa);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+      background-clip: text;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .app-header h1 i {
+      -webkit-text-fill-color: initial;
+      color: #a78bfa;
+      font-size: 1.6rem;
+    }
+    .header-actions {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      flex-wrap: wrap;
+    }
+    .theme-toggle {
+      background: var(--bg-btn);
+      border: 1px solid var(--border-light);
+      border-radius: 40px;
+      padding: 6px 14px;
+      color: var(--text-secondary);
+      font-size: 0.85rem;
+      cursor: pointer;
+      transition: 0.15s;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .theme-toggle:hover {
+      background: var(--bg-btn-hover);
+      color: var(--text-primary);
+    }
+    .mode-toggle {
+      background: var(--bg-btn);
+      border: 1px solid var(--border-light);
+      border-radius: 40px;
+      padding: 4px;
+      display: flex;
+      gap: 4px;
+    }
+    .mode-toggle button {
+      background: transparent;
+      border: none;
+      color: var(--text-secondary);
+      padding: 6px 16px;
+      border-radius: 30px;
+      font-size: 0.75rem;
+      font-weight: 500;
+      cursor: pointer;
+      transition: 0.15s;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .mode-toggle button i {
+      font-size: 0.8rem;
+    }
+    .mode-toggle button.active {
+      background: var(--bg-surface4);
+      color: var(--text-primary);
+      box-shadow: var(--shadow-sm);
+    }
+    .mode-toggle button:hover:not(.active) {
+      color: var(--text-primary);
+    }
+    .badge {
+      background: var(--badge-bg);
+      padding: 6px 14px;
+      border-radius: 40px;
+      font-size: 0.75rem;
+      color: var(--text-secondary);
+      border: 1px solid var(--border-light);
+      letter-spacing: 0.3px;
+      white-space: nowrap;
+      transition: background 0.25s, border-color 0.25s;
+    }
+    .badge i {
+      margin-right: 6px;
+      color: var(--accent);
+    }
+
+    /* canvas */
+    .view-wrapper {
+      background: var(--bg-surface);
+      border-radius: 20px;
+      padding: 8px;
+      box-shadow: var(--shadow);
+      border: 1px solid var(--border-color);
+      transition: background 0.25s, border-color 0.25s, box-shadow 0.25s;
+    }
+    #view {
+      display: block;
+      width: 100%;
+      aspect-ratio: 16 / 9;
+      background: #0a0a0f;
+      border-radius: 14px;
+    }
+    [data-theme="light"] #view {
+      background: #e8ecf2;
+    }
+
+    /* control bar */
+    .control-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-top: 16px;
+      background: var(--bg-surface2);
+      padding: 12px 18px;
+      border-radius: 60px;
+      border: 1px solid var(--border-color);
+      transition: background 0.25s, border-color 0.25s;
+    }
+    .status-pill {
+      font-size: 0.9rem;
+      color: var(--text-secondary);
+      background: var(--pill-bg);
+      padding: 6px 16px;
+      border-radius: 40px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      white-space: nowrap;
+      transition: background 0.25s, color 0.25s;
+    }
+    .status-pill i {
+      color: var(--accent);
+      font-size: 0.9rem;
+    }
+    .btn-group {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .btn {
+      background: var(--bg-btn);
+      border: 1px solid var(--border-light);
+      color: var(--text-secondary);
+      padding: 7px 15px;
+      border-radius: 40px;
+      font-size: 0.8rem;
+      font-weight: 500;
+      cursor: pointer;
+      transition: 0.15s;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .btn i {
+      font-size: 0.8rem;
+      color: var(--accent);
+    }
+    .btn:hover {
+      background: var(--bg-btn-hover);
+      border-color: var(--accent);
+      color: var(--text-primary);
+    }
+    .btn-primary {
+      background: var(--accent-bg);
+      border-color: var(--accent);
+      color: white;
+    }
+    .btn-primary i {
+      color: #cdd6ff;
+    }
+    .btn-primary:hover {
+      background: var(--accent-hover);
+      border-color: var(--accent);
+    }
+    .btn-danger {
+      background: var(--danger);
+      border-color: var(--danger);
+      color: #ffe3e8;
+    }
+    .btn-danger i {
+      color: #ffb3c0;
+    }
+    .btn-danger:hover {
+      background: var(--danger-hover);
+    }
+    .btn-outline {
+      background: transparent;
+      border: 1px solid var(--border-light);
+    }
+    .btn-outline.active {
+      background: #3a2e5a;
+      border-color: #9178e0;
+      color: #d9d0ff;
+    }
+    [data-theme="light"] .btn-outline.active {
+      background: #d4ccf0;
+      border-color: #7a68b0;
+      color: #2a1e4a;
+    }
+    .btn:disabled {
+      opacity: 0.5;
+      pointer-events: none;
+      filter: grayscale(0.5);
+    }
+    .btn-github {
+      background: #24292e;
+      border-color: #3d444a;
+      color: #f0f6fc;
+    }
+    .btn-github i {
+      color: #f0f6fc;
+    }
+    .btn-github:hover {
+      background: #2d3338;
+      border-color: #5a626a;
+      color: #ffffff;
+    }
+    [data-theme="light"] .btn-github {
+      background: #e8ecf0;
+      border-color: #b8c0cc;
+      color: #1a1c26;
+    }
+    [data-theme="light"] .btn-github i {
+      color: #1a1c26;
+    }
+    [data-theme="light"] .btn-github:hover {
+      background: #d5dae2;
+    }
+
+    /* dev tools */
+    .dev-tools {
+      display: none;
+      margin-top: 12px;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      padding: 8px 12px;
+      background: var(--bg-surface3);
+      border-radius: 40px;
+      border: 1px solid var(--border-color);
+      transition: background 0.25s, border-color 0.25s;
+    }
+    .dev-tools.visible {
+      display: flex;
+    }
+    .dev-tools .btn {
+      font-size: 0.75rem;
+      padding: 5px 12px;
+    }
+    .dev-tools .rec-label {
+      font-size: 0.7rem;
+      background: var(--bg-btn);
+      padding: 3px 10px;
+      border-radius: 30px;
+      color: var(--text-secondary);
+      transition: background 0.25s, color 0.25s;
+    }
+    .dev-tools .separator {
+      width: 1px;
+      height: 28px;
+      background: var(--border-light);
+      margin: 0 4px;
+    }
+
+    /* password overlay */
+    .password-overlay {
+      display: none;
+      position: fixed;
+      inset: 0;
+      background: var(--canvas-overlay);
+      backdrop-filter: blur(6px);
+      z-index: 999;
+      justify-content: center;
+      align-items: center;
+    }
+    .password-overlay.active {
+      display: flex;
+    }
+    .password-box {
+      background: var(--bg-surface3);
+      border: 1px solid var(--border-light);
+      border-radius: 28px;
+      padding: 32px 38px;
+      max-width: 380px;
+      width: 90%;
+      box-shadow: var(--shadow);
+      text-align: center;
+      transition: background 0.25s, border-color 0.25s;
+    }
+    .password-box h3 {
+      font-weight: 500;
+      font-size: 1.2rem;
+      color: var(--text-accent);
+      margin-bottom: 8px;
+    }
+    .password-box p {
+      color: var(--text-secondary);
+      font-size: 0.9rem;
+      margin-bottom: 20px;
+    }
+    .password-box input {
+      width: 100%;
+      padding: 12px 16px;
+      border-radius: 40px;
+      border: 1px solid var(--input-border);
+      background: var(--bg-input);
+      color: var(--text-primary);
+      font-size: 1rem;
+      outline: none;
+      transition: 0.15s;
+    }
+    .password-box input:focus {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 3px rgba(90, 110, 200, 0.25);
+    }
+    .password-box .btn-row {
+      display: flex;
+      gap: 10px;
+      margin-top: 18px;
+      justify-content: center;
+    }
+    .password-box .btn {
+      padding: 8px 22px;
+      font-size: 0.85rem;
+    }
+    .password-box .error {
+      color: var(--danger);
+      font-size: 0.8rem;
+      margin-top: 12px;
+      min-height: 1.4em;
+    }
+
+    /* info panel */
+    .info-panel {
+      margin-top: 30px;
+      background: var(--bg-surface3);
+      border-radius: 24px;
+      padding: 22px 26px;
+      border: 1px solid var(--border-color);
+      display: flex;
+      flex-wrap: wrap;
+      gap: 20px 40px;
+      transition: background 0.25s, border-color 0.25s;
+    }
+    .info-panel h3 {
+      font-weight: 500;
+      font-size: 1.1rem;
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      color: var(--text-accent);
+      margin-bottom: 12px;
+    }
+    .info-panel h3 i {
+      color: var(--accent);
+      font-size: 1.2rem;
+    }
+    .info-col {
+      flex: 1 1 200px;
+    }
+    .info-col p {
+      font-size: 0.9rem;
+      line-height: 1.5;
+      color: var(--text-secondary);
+      margin-bottom: 6px;
+    }
+    .info-col ul {
+      list-style: none;
+      padding: 0;
+      margin: 8px 0 0;
+    }
+    .info-col ul li {
+      font-size: 0.85rem;
+      color: var(--text-secondary);
+      padding: 4px 0;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .info-col ul li i {
+      color: var(--accent);
+      width: 18px;
+      font-size: 0.8rem;
+    }
+    .step-badge {
+      background: var(--bg-btn);
+      border-radius: 30px;
+      padding: 2px 12px;
+      font-size: 0.7rem;
+      color: var(--text-secondary);
+      transition: background 0.25s, color 0.25s;
+    }
+
+    /* responsive */
+    @media (max-width: 700px) {
+      .control-bar {
+        border-radius: 24px;
+        flex-direction: column;
+        align-items: stretch;
+        gap: 10px;
+        padding: 14px;
+      }
+      .status-pill {
+        justify-content: center;
+      }
+      .btn-group {
+        justify-content: center;
+      }
+      .app-header h1 {
+        font-size: 1.5rem;
+      }
+      .info-panel {
+        flex-direction: column;
+        gap: 16px;
+        padding: 18px;
+      }
+      .header-actions {
+        width: 100%;
+        justify-content: space-between;
+        margin-top: 8px;
+      }
+      .password-box {
+        padding: 24px 20px;
+      }
+      .dev-tools .separator {
+        display: none;
+      }
+    }
+    @media (max-width: 480px) {
+      .btn {
+        padding: 6px 12px;
+        font-size: 0.7rem;
+      }
+      .app-header h1 {
+        font-size: 1.3rem;
+      }
+    }
+  </style>
+</head>
+<body>
+<div class="app-container">
+
+  <!-- header -->
+  <header class="app-header">
+    <h1><i class="fas fa-pen-fancy"></i> Pen Grasp Analyzer</h1>
+    <div class="header-actions">
+      <button class="theme-toggle" id="themeToggle" aria-label="Toggle theme">
+        <i class="fas fa-moon" id="themeIcon"></i> <span id="themeLabel">Dark</span>
+      </button>
+      <div class="mode-toggle" id="modeToggle">
+        <button class="active" data-mode="user"><i class="fas fa-user"></i> User</button>
+        <button data-mode="dev"><i class="fas fa-code"></i> Dev</button>
+      </div>
+      <span class="badge"><i class="fas fa-camera"></i> MediaPipe · ML</span>
+    </div>
+  </header>
+
+  <!-- canvas -->
+  <div class="view-wrapper">
+    <canvas id="view" width="1280" height="720"></canvas>
+  </div>
+
+  <!-- control bar -->
+  <div class="control-bar">
+    <div class="status-pill" id="statusPill">
+      <i class="fas fa-circle" style="color: var(--accent); font-size: 0.6rem;"></i>
+      <span id="statusText">Loading MediaPipe…</span>
+    </div>
+    <div class="btn-group">
+      <button class="btn btn-primary" id="startBtn"><i class="fas fa-play"></i> Start</button>
+    </div>
+  </div>
+
+  <!-- developer tools (hidden by default) -->
+  <div class="dev-tools" id="devTools">
+    <button class="btn btn-outline" id="calBtn"><i class="fas fa-ruler"></i> Calibrate (6s)</button>
+    <span class="rec-label"><i class="fas fa-circle" style="color: #ff6b7a;"></i> Record:</span>
+    <button class="btn btn-outline rec" data-label="dynamic_tripod">tripod</button>
+    <button class="btn btn-outline rec" data-label="lateral_quadrupod">lat.quad</button>
+    <button class="btn btn-outline rec" data-label="transpalmar">transpalmar</button>
+    <button class="btn btn-outline rec" data-label="digital">digital</button>
+    <button class="btn btn-outline rec" data-label="no_pen">no pen</button>
+    <button class="btn btn-outline" id="dlBtn"><i class="fas fa-download"></i> CSV</button>
+    <span class="separator"></span>
+    <a href="https://github.com/ethanolex/Dresio.git" target="_blank" rel="noopener noreferrer" class="btn btn-github" id="githubBtn">
+      <i class="fab fa-github"></i> GitHub
+    </a>
+  </div>
+
+  <!-- password overlay -->
+  <div class="password-overlay" id="passwordOverlay">
+    <div class="password-box">
+      <h3><i class="fas fa-lock" style="color: var(--accent); margin-right: 8px;"></i> Developer Access</h3>
+      <p>Enter the developer password to enable calibration &amp; logging tools.</p>
+      <input type="password" id="passwordInput" placeholder="Enter password" autocomplete="off" />
+      <div class="error" id="passwordError"></div>
+      <div class="btn-row">
+        <button class="btn btn-outline" id="passwordCancel">Cancel</button>
+        <button class="btn btn-primary" id="passwordSubmit"><i class="fas fa-unlock"></i> Unlock</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- info panel -->
+  <div class="info-panel">
+    <div class="info-col">
+      <h3><i class="fas fa-info-circle"></i> How it works</h3>
+      <p>This tool uses <strong>MediaPipe Hands</strong> to track 21 hand landmarks in real time. It extracts angles and distance ratios from your hand, then runs a <strong>random forest classifier</strong> to predict the grasp type.</p>
+      <p style="margin-top: 8px; font-size: 0.85rem; color: var(--text-muted);"><i class="fas fa-microchip"></i> All processing runs locally in your browser – no video is uploaded.</p>
+    </div>
+    <div class="info-col">
+      <h3><i class="fas fa-list-check"></i> Steps (End-User)</h3>
+      <ul>
+        <li><i class="fas fa-camera"></i> Click <span class="step-badge">Start</span> to enable camera</li>
+        <li><i class="fas fa-hand-peace"></i> Make a grasp – watch the live prediction</li>
+        <li><i class="fas fa-arrow-right"></i> Prediction updates automatically</li>
+      </ul>
+      <p style="margin-top: 10px; font-size: 0.8rem; color: var(--text-muted);"><i class="fas fa-asterisk"></i> Model: <code>grasp_model.json</code></p>
+    </div>
+    <div class="info-col" id="devInfoCol">
+      <h3><i class="fas fa-screwdriver-wrench"></i> Dev tools</h3>
+      <ul>
+        <li><i class="fas fa-ruler"></i> Calibrate – hold hand still (6s)</li>
+        <li><i class="fas fa-floppy-disk"></i> Record grasp samples</li>
+        <li><i class="fas fa-file-csv"></i> Export labeled CSV</li>
+        <li><i class="fab fa-github"></i> <a href="https://github.com/ethanolex/Dresio.git" target="_blank" rel="noopener noreferrer" style="color: var(--accent); text-decoration: none;">GitHub repo</a></li>
+        <li><i class="fas fa-lock"></i> Password protected</li>
+      </ul>
+    </div>
+  </div>
+</div>
+
+<script type="module">
+  // ----- imports -----
+  import { FilesetResolver, HandLandmarker } from
+    "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14";
+
+  // ----- config -----
+  const ANGLE_ITEMS = [
+    ["THUMB MCP",[1,2,3]],["THUMB IP",[2,3,4]],["INDEX MCP",[0,5,6]],
+    ["INDEX PIP",[5,6,7]],["INDEX DIP",[6,7,8]],["MIDDLE PIP",[9,10,11]],
+    ["RING PIP",[13,14,15]],["PINKY PIP",[17,18,19]],
+  ];
+  const EXTRA_VARS = [["var1",[0,4]],["var2",[0,8]],["var3",[0,16]],["var4",[0,20]],
+                      ["var5",[7,11]],["var6",[11,15]],["var7",[15,19]]];
+  const FEATURE_NAMES = ANGLE_ITEMS.map(a => "ang_" + a[0].replace(/ /g, "_"))
+                        .concat(EXTRA_VARS.map(v => "ratio_" + v[0]));
+  const CHAINS = [[0,1,2,3,4],[0,5,6,7,8],[0,9,10,11,12],[0,13,14,15,16],[0,17,18,19,20]];
+  const RIGID = new Set();
+  CHAINS.forEach(c => { for (let k = 0; k < c.length - 1; k++) RIGID.add(c[k] + "_" + c[k+1]); });
+  ["5_9","9_13","13_17"].forEach(e => RIGID.add(e));
+  const CALIB_SEG = [[9,10],[10,11],[11,12]];
+  const KNOWN_CM = 7.5;
+  const WIN = 15, MAX_CV = 0.05, MAX_ANG_STD = 3.0, MIN_OBS = 0.5, MIN_VIS = 0.5, MAX_DEV = 0.25;
+  const REC_MAX_CV = 0.10, REC_ANG_STD = 6.0, REC_MIN_OBS = 0.25;
+
+  // ----- helpers -----
+  const d3 = (a, b) => Math.hypot(a.x-b.x, a.y-b.y, a.z-b.z);
+  const median = a => { const s=[...a].sort((x,y)=>x-y), m=s.length>>1;
+    return s.length % 2 ? s[m] : (s[m-1]+s[m]) / 2; };
+  const stdev = a => { if (a.length < 2) return Infinity;
+    const m = a.reduce((p,c)=>p+c,0)/a.length;
+    return Math.sqrt(a.reduce((p,c)=>p+(c-m)*(c-m),0)/(a.length-1)); };
+  class Win { constructor(n){this.n=n;this.a=[];}
+    push(v){this.a.push(v); if (this.a.length>this.n) this.a.shift();}
+    get med(){return median(this.a);} get std(){return stdev(this.a);}
+    get len(){return this.a.length;} }
+
+  function angleDeg(wl,a,b,c){
+    const v1=[wl[a].x-wl[b].x, wl[a].y-wl[b].y, wl[a].z-wl[b].z];
+    const v2=[wl[c].x-wl[b].x, wl[c].y-wl[b].y, wl[c].z-wl[b].z];
+    const n1=Math.hypot(...v1), n2=Math.hypot(...v2);
+    if (n1<1e-9||n2<1e-9) return null;
+    const cos=(v1[0]*v2[0]+v1[1]*v2[1]+v1[2]*v2[2])/(n1*n2);
+    return Math.acos(Math.max(-1,Math.min(1,cos)))*180/Math.PI;
+  }
+  function observability(wl,a,b,c){
+    const v1=[wl[a].x-wl[b].x, wl[a].y-wl[b].y, wl[a].z-wl[b].z];
+    const v2=[wl[c].x-wl[b].x, wl[c].y-wl[b].y, wl[c].z-wl[b].z];
+    const cx=v1[1]*v2[2]-v1[2]*v2[1], cy=v1[2]*v2[0]-v1[0]*v2[2], cz=v1[0]*v2[1]-v1[1]*v2[0];
+    const ln=Math.hypot(cx,cy,cz);
+    return ln<1e-6 ? 1.0 : Math.abs(cz)/ln;
+  }
+  function visOk(hl, segs){
+    const idx = new Set(); segs.forEach(([i, j]) => { idx.add(i); idx.add(j); });
+    let s = 0;
+    idx.forEach(i => {
+      const v = hl[i].visibility;
+      s += (v == null || v === 0) ? 1.0 : v;
+    });
+    return s / idx.size >= MIN_VIS;
+  }
+
+  // ----- DOM refs -----
+  const view = document.getElementById('view');
+  const ctx = view.getContext('2d');
+  const statusText = document.getElementById('statusText');
+  const devTools = document.getElementById('devTools');
+  const modeToggle = document.getElementById('modeToggle');
+  const devInfoCol = document.getElementById('devInfoCol');
+  const passwordOverlay = document.getElementById('passwordOverlay');
+  const passwordInput = document.getElementById('passwordInput');
+  const passwordError = document.getElementById('passwordError');
+  const themeToggle = document.getElementById('themeToggle');
+  const themeIcon = document.getElementById('themeIcon');
+  const themeLabel = document.getElementById('themeLabel');
+
+  // ----- theme -----
+  let currentTheme = 'dark';
+  function applyTheme(theme) {
+    currentTheme = theme;
+    document.documentElement.setAttribute('data-theme', theme);
+    themeIcon.className = theme === 'dark' ? 'fas fa-moon' : 'fas fa-sun';
+    themeLabel.textContent = theme === 'dark' ? 'Dark' : 'Light';
+    localStorage.setItem('theme', theme);
+  }
+  const savedTheme = localStorage.getItem('theme') || 'dark';
+  applyTheme(savedTheme);
+  themeToggle.onclick = () => {
+    applyTheme(currentTheme === 'dark' ? 'light' : 'dark');
+  };
+
+  // ----- state -----
+  const DEV_PASSWORD = 'dev2026';
+  let isDevUnlocked = false;
+  let currentMode = 'user';
+  let pendingDevRequest = false;
+
+  const hist = {}; const H = k => hist[k] || (hist[k] = new Win(WIN));
+  let calibrating=false, calibStart=0, calibBuf={}, calibrated={}, liveScale=1, isCal=false;
+  let recording=null, rows=[], lastLog=0;
+  const sessionId = new Date().toISOString().replace(/[-:T.Z]/g,"").slice(0,14);
+  let MODEL=null, votes=[];
+
+  function predict(x){
+    const z = x.map((v,i)=>(v-MODEL.mean[i])/MODEL.scale[i]);
+    const counts = new Array(MODEL.classes.length).fill(0);
+    for (const tr of MODEL.trees){
+      let i=0;
+      while (tr.l[i] !== -1) i = z[tr.f[i]] <= tr.t[i] ? tr.l[i] : tr.r[i];
+      counts[tr.v[i]]++;
+    }
+    return MODEL.classes[counts.indexOf(Math.max(...counts))];
+  }
+
+  // ----- UI: mode toggle with password -----
+  function applyMode(mode) {
+    currentMode = mode;
+    modeToggle.querySelectorAll('button').forEach(b => {
+      b.classList.toggle('active', b.dataset.mode === mode);
+    });
+    const showDev = (mode === 'dev' && isDevUnlocked);
+    devTools.classList.toggle('visible', showDev);
+    devInfoCol.style.display = (mode === 'dev') ? 'block' : 'none';
+    if (mode !== 'dev' && recording) {
+      recording = null;
+      document.querySelectorAll('.rec').forEach(x => x.classList.remove('active'));
+    }
+    if (mode === 'dev' && !isDevUnlocked) {
+      passwordOverlay.classList.add('active');
+      passwordInput.value = '';
+      passwordError.textContent = '';
+      passwordInput.focus();
+    } else {
+      passwordOverlay.classList.remove('active');
+    }
+  }
+
+  modeToggle.querySelectorAll('button').forEach(btn => {
+    btn.onclick = () => {
+      const mode = btn.dataset.mode;
+      if (mode === 'dev' && !isDevUnlocked) {
+        pendingDevRequest = true;
+        passwordOverlay.classList.add('active');
+        passwordInput.value = '';
+        passwordError.textContent = '';
+        passwordInput.focus();
+        return;
+      }
+      applyMode(mode);
+    };
+  });
+
+  function handlePasswordSubmit() {
+    const pwd = passwordInput.value.trim();
+    if (pwd === DEV_PASSWORD) {
+      isDevUnlocked = true;
+      passwordOverlay.classList.remove('active');
+      passwordError.textContent = '';
+      applyMode('dev');
+      pendingDevRequest = false;
+    } else {
+      passwordError.textContent = '❌ Incorrect password. Try again.';
+      passwordInput.value = '';
+      passwordInput.focus();
+    }
+  }
+
+  document.getElementById('passwordSubmit').onclick = handlePasswordSubmit;
+  document.getElementById('passwordCancel').onclick = () => {
+    passwordOverlay.classList.remove('active');
+    passwordError.textContent = '';
+    pendingDevRequest = false;
+    modeToggle.querySelectorAll('button').forEach(b => {
+      b.classList.toggle('active', b.dataset.mode === currentMode);
+    });
+  };
+  passwordInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') handlePasswordSubmit();
+    if (e.key === 'Escape') document.getElementById('passwordCancel').click();
+  });
+
+  applyMode('user');
+
+  // ----- recording buttons -----
+  document.querySelectorAll('.rec').forEach(b => b.onclick = () => {
+    if (currentMode !== 'dev' || !isDevUnlocked) return;
+    const lbl = b.dataset.label;
+    recording = (recording === lbl) ? null : lbl;
+    document.querySelectorAll('.rec').forEach(x =>
+      x.classList.toggle('active', x.dataset.label === recording));
+  });
+
+  document.getElementById('dlBtn').onclick = () => {
+    if (currentMode !== 'dev' || !isDevUnlocked) return;
+    const head = "session_id,timestamp,label," + FEATURE_NAMES.join(",");
+    const body = rows.map(r => [r[0], r[1], r[2], ...r[3].map(v=>v.toFixed(4))].join(","));
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([head+"\n"+body.join("\n")], {type:"text/csv"}));
+    a.download = `session_${sessionId}.csv`; a.click();
+  };
+
+  document.getElementById('calBtn').onclick = () => {
+    if (currentMode !== 'dev' || !isDevUnlocked) return;
+    if (calibrating) return;
+    calibBuf = {}; RIGID.forEach(e => calibBuf[e] = []);
+    calibStart = performance.now(); calibrating = true;
+    statusText.textContent = "Calibrating: hold still, palm to camera…";
+  };
+
+  // ----- MediaPipe setup -----
+  const W = 1280, HH = 720;
+  const off = document.createElement('canvas'); off.width = W; off.height = HH;
+  const octx = off.getContext('2d');
+  const video = document.createElement('video'); video.muted = true; video.playsInline = true;
+
+  const fileset = await FilesetResolver.forVisionTasks(
+    "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm");
+  const landmarker = await HandLandmarker.createFromOptions(fileset, {
+    baseOptions: { modelAssetPath:
+      "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task",
+      delegate: "GPU" },
+    runningMode: "VIDEO", numHands: 2,
+  });
+
+  fetch("grasp_model.json").then(r => r.ok ? r.json() : null)
+    .then(m => { MODEL = m;
+      statusText.textContent = m ? "Model loaded: " + m.classes.join(", ")
+                                 : "No grasp_model.json (inference off)."; })
+    .catch(() => { statusText.textContent = "No grasp_model.json (inference off)."; });
+
+  document.getElementById('startBtn').onclick = async () => {
+    const stream = await navigator.mediaDevices.getUserMedia(
+      { video: { width: { ideal: W }, height: { ideal: HH } }, audio: false });
+    video.srcObject = stream; await video.play();
+    document.getElementById('startBtn').disabled = true;
+    statusText.textContent = "Running.";
+    requestAnimationFrame(loop);
+  };
+
+  let lastProc = 0;
+  function loop(){
+    requestAnimationFrame(loop);
+    const now = performance.now();
+    if (now - lastProc < 33 || video.readyState < 2) return;
+    lastProc = now;
+    octx.save(); octx.translate(W, 0); octx.scale(-1, 1);
+    octx.drawImage(video, 0, 0, W, HH); octx.restore();
+    const res = landmarker.detectForVideo(off, now);
+    render(now, res);
+  }
+
+  function render(now, res){
+    ctx.drawImage(off, 0, 0);
+    const nowS = now / 1000;
+
+    if (calibrating && now - calibStart >= 6000) finalizeCalibration();
+
+    const relaxed = (recording !== null || MODEL !== null);
+    const effCV  = relaxed ? REC_MAX_CV : MAX_CV;
+    const effStd = relaxed ? REC_ANG_STD : MAX_ANG_STD;
+    const effObs = relaxed ? REC_MIN_OBS : MIN_OBS;
+
+    let okCount = 0, frameOk = true, graspVote = null;
+    const vals = {};
+
+    const hands = res.landmarks || [];
+    for (let hi = 0; hi < hands.length; hi++){
+      const hl = hands[hi], wl = res.worldLandmarks[hi];
+
+      // skeleton
+      ctx.strokeStyle = "#f05070"; ctx.lineWidth = 2.5;
+      for (const [s, e] of [[0,1],[1,2],[2,3],[3,4],[0,5],[5,6],[6,7],[7,8],
+           [5,9],[9,10],[10,11],[11,12],[9,13],[13,14],[14,15],[15,16],
+           [13,17],[0,17],[17,18],[18,19],[19,20]]){
+        ctx.beginPath();
+        ctx.moveTo(hl[s].x*W, hl[s].y*HH); ctx.lineTo(hl[e].x*W, hl[e].y*HH); ctx.stroke();
+      }
+      ctx.fillStyle = "#80d0ff";
+      for (const lm of hl){ ctx.beginPath();
+        ctx.arc(lm.x*W, lm.y*HH, 5, 0, 7); ctx.fill(); }
+
+      if (hi !== 0) continue;
+
+      if (calibrating)
+        RIGID.forEach(e => { const [i, j] = e.split("_").map(Number);
+          calibBuf[e].push(d3(wl[i], wl[j])); });
+
+      const ref = CALIB_SEG.reduce((p, [i, j]) => p + d3(wl[i], wl[j]), 0) * 100 * liveScale;
+
+      for (const [name, [i, j]] of EXTRA_VARS){
+        if (!visOk(hl, [[i, j]])) { frameOk = false; continue; }
+        const raw = d3(wl[i], wl[j]) * 100 * liveScale;
+        const hst = H("ratio_" + name); hst.push(raw);
+        const value = hst.med;
+        const stable = value > 0 && hst.len >= 5 && hst.std / value <= effCV;
+        if (stable) okCount++;
+        frameOk = frameOk && stable;
+        vals["ratio_" + name] = ref > 1e-6 ? value / ref : undefined;
+        ctx.strokeStyle = stable ? "#6ef0b0" : "#f0b060"; ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        ctx.moveTo(hl[i].x*W, hl[i].y*HH); ctx.lineTo(hl[j].x*W, hl[j].y*HH); ctx.stroke();
+      }
+
+      for (const [name, [a, b, c]] of ANGLE_ITEMS){
+        const fname = "ang_" + name.replace(/ /g, "_");
+        if (!visOk(hl, [[a,b],[b,c]]) || observability(wl,a,b,c) < effObs){
+          frameOk = false; continue;
+        }
+        let healthy = true;
+        for (const [i, j] of [[a,b],[b,c]]){
+          const e = i + "_" + j;
+          if (calibrated[e]){
+            const live = d3(wl[i], wl[j]) * 100 * liveScale;
+            if (Math.abs(live - calibrated[e]) / calibrated[e] > MAX_DEV) healthy = false;
+          }
+        }
+        const raw = angleDeg(wl, a, b, c);
+        if (raw === null){ frameOk = false; continue; }
+        const hst = H(fname); if (healthy) hst.push(raw);
+        if (!hst.len){ frameOk = false; continue; }
+        const med = hst.med;
+        const stable = healthy && hst.len >= 5 && hst.std <= effStd;
+        if (stable) okCount++;
+        frameOk = frameOk && stable;
+        vals[fname] = med;
+        ctx.strokeStyle = stable ? "#c084fc" : "#f0a060"; ctx.lineWidth = 3;
+        ctx.beginPath(); ctx.moveTo(hl[a].x*W, hl[a].y*HH);
+        ctx.lineTo(hl[b].x*W, hl[b].y*HH); ctx.lineTo(hl[c].x*W, hl[c].y*HH); ctx.stroke();
+      }
+
+      if (frameOk && FEATURE_NAMES.every(n => vals[n] !== undefined)){
+        const vec = FEATURE_NAMES.map(n => vals[n]);
+        if (recording && currentMode === 'dev' && isDevUnlocked && nowS - lastLog >= 0.1){
+          lastLog = nowS;
+          rows.push([sessionId, nowS.toFixed(3), recording, vec]);
+        }
+        if (MODEL) { votes.push([nowS, predict(vec)]); }
+      }
+    }
+
+    while (votes.length && nowS - votes[0][0] > 1.0) votes.shift();
+    if (votes.length){
+      const c = {}; votes.forEach(([, v]) => c[v] = (c[v] || 0) + 1);
+      graspVote = Object.keys(c).sort((a, b) => c[b] - c[a])[0];
+    }
+
+    // HUD – use theme-aware text color
+    const isLight = document.documentElement.getAttribute('data-theme') === 'light';
+    ctx.font = "bold 22px system-ui";
+    ctx.fillStyle = isLight ? '#1a1c26' : '#f0f4ff';
+    if (calibrating)
+      ctx.fillText(`⚙️ CALIBRATING (${Math.max(0, 6 - (now - calibStart)/1000).toFixed(0)}s)`, 24, 48);
+    else if (!isCal && currentMode === 'dev' && isDevUnlocked)
+      ctx.fillText("⏳ Press 'Calibrate' first", 24, 48);
+    if (MODEL)
+      ctx.fillText(graspVote ? `✍️ GRASP: ${graspVote}`
+                             : `⏳ GRASP: -- (stable ${okCount}/${FEATURE_NAMES.length})`, 24, 84);
+    if (recording && currentMode === 'dev' && isDevUnlocked){
+      ctx.fillStyle = isLight ? '#b03a4c' : '#ff7b8a';
+      ctx.font = "bold 20px system-ui";
+      ctx.fillText(`🔴 RECORDING: ${recording}  (${rows.length} rows)`, 24, HH-20);
+    }
+    // status
+    if (!calibrating) {
+      const short = graspVote ? `grasp: ${graspVote}` : `stable ${okCount}/${FEATURE_NAMES.length}`;
+      statusText.textContent = `Running · ${short}`;
+    }
+  }
+
+  function finalizeCalibration(){
+    calibrating = false;
+    const med = {}; let n = 0;
+    for (const e in calibBuf) if (calibBuf[e].length >= 10){ med[e] = median(calibBuf[e]); n++; }
+    if (!n){ statusText.textContent = "Calibration failed - no hand seen."; return; }
+    const ref = CALIB_SEG.reduce((p, [i, j]) => p + (med[i + "_" + j] || 0), 0);
+    if (ref > 1e-6) liveScale = KNOWN_CM / (ref * 100);
+    calibrated = {}; for (const e in med) calibrated[e] = med[e] * 100 * liveScale;
+    isCal = true;
+    statusText.textContent = `✅ Calibrated (${Object.keys(calibrated).length} bones)`;
+  }
+</script>
+</body>
+</html>

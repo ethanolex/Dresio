@@ -6,6 +6,8 @@
 
 Calibration must be done per session/person 
 
+**Note**: End-users do not need to calibrate, as the data on which the model is trained is normalised, meaning the angles are dimensionless and the lengths are ratios
+
 ## Grasp classes
    * '0': no_pen 
    * '1': dynamic_tripod

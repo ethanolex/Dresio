@@ -740,6 +740,7 @@
   let recording=null, rows=[], lastLog=0;
   const sessionId = new Date().toISOString().replace(/[-:T.Z]/g,"").slice(0,14);
   let MODEL=null, votes=[];
+  let lastVec = null;
 
   function predict(x){
     const z = x.map((v,i)=>(v-MODEL.mean[i])/MODEL.scale[i]);
@@ -750,6 +751,26 @@
       counts[tr.v[i]]++;
     }
     return MODEL.classes[counts.indexOf(Math.max(...counts))];
+  }
+
+  function explainPrediction(predClass, vec){
+    if (!MODEL || !vec) return [];
+    const ranges = (MODEL.class_ranges || {})[predClass];
+    const imp = MODEL.feature_importances;
+    const feats = MODEL.features || FEATURE_NAMES;
+    const labels = MODEL.feature_labels || {};
+    if (!ranges || !imp) return ["(retrain the model to enable explanations)"];
+    const top = [...feats].sort((a, b) => (imp[b] || 0) - (imp[a] || 0)).slice(0, 4);
+    return top.map(f => {
+      const val = vec[feats.indexOf(f)];
+      const r = ranges[f] || [val, val, val];
+      const lo = r[0], hi = r[2];
+      const unit = f.startsWith("ang_") ? "°" : "";
+      const fmt = v => unit ? v.toFixed(0) : v.toFixed(2);
+      const kind = (lo <= val && val <= hi) ? "typical" : "unusual";
+      return `${labels[f] || f}: ${fmt(val)}${unit} - ${kind} for this grasp ` +
+            `(usually ${fmt(lo)}-${fmt(hi)}${unit})`;
+    });
   }
 
   // ----- UI: mode toggle with password -----
@@ -970,7 +991,8 @@
 
       if (frameOk && FEATURE_NAMES.every(n => vals[n] !== undefined)){
         const vec = FEATURE_NAMES.map(n => vals[n]);
-        if (recording && currentMode === 'dev' && isDevUnlocked && nowS - lastLog >= 0.1){
+        lastVec = vec;                                   // <- add
+        if (recording && nowS - lastLog >= 0.1){
           lastLog = nowS;
           rows.push([sessionId, nowS.toFixed(3), recording, vec]);
         }
@@ -992,9 +1014,20 @@
       ctx.fillText(`⚙️ CALIBRATING (${Math.max(0, 6 - (now - calibStart)/1000).toFixed(0)}s)`, 24, 48);
     else if (!isCal && currentMode === 'dev' && isDevUnlocked)
       ctx.fillText("⏳ Press 'Calibrate' first", 24, 48);
-    if (MODEL)
-      ctx.fillText(graspVote ? `✍️ GRASP: ${graspVote}`
-                             : `⏳ GRASP: -- (stable ${okCount}/${FEATURE_NAMES.length})`, 24, 84);
+    if (MODEL){
+      ctx.fillText(graspVote ? "GRASP: " + graspVote
+                            : `GRASP: -- (stable ${okCount}/${FEATURE_NAMES.length})`,
+                  20, 66);
+      if (graspVote){
+        ctx.font = "16px system-ui";
+        ctx.fillStyle = "#cfffcf";
+        explainPrediction(graspVote, lastVec).forEach((line, i) => {
+          ctx.fillText(line, 20, 96 + i * 22);
+        });
+        ctx.font = "24px system-ui";
+        ctx.fillStyle = "#fff";
+      }
+    }
     if (recording && currentMode === 'dev' && isDevUnlocked){
       ctx.fillStyle = isLight ? '#b03a4c' : '#ff7b8a';
       ctx.font = "bold 20px system-ui";

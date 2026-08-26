@@ -10,6 +10,8 @@ from pathlib import Path
 from mediapipe.tasks import python
 from mediapipe.tasks.python import vision
 
+from grasp_features import feature_label, feature_unit
+
 latest_result = None
 
 # ---------------------------------------------------------------------------
@@ -72,7 +74,17 @@ REC_MAX_ANGLE_STD_DEG = 6.0
 REC_MIN_ANGLE_OBSERVABILITY = 0.0
 
 LOG_INTERVAL = 0.1          # record at 10 Hz
+RECORD_SETTLE_SEC = 0.6     # ignore frames just after toggling recording on,
+                            # so the hand-closing transition doesn't get logged
+                            # under the target label
+
+LOG_INTERVAL = 0.1
+RECORD_SETTLE_SEC = 0.6
+MAX_ROWS_PER_SESSION_PER_CLASS = 1500   # <- add
+session_counts = Counter()              # <- add
+
 recording_label = None
+recording_start_time = 0.0
 last_log_time = 0.0
 csv_writer = None
 session_id = ""
@@ -80,6 +92,40 @@ session_id = ""
 model_bundle = None
 inference_on = False
 vote_history = deque()      # (time, prediction) for 1 s majority vote
+last_vec = None              # most recent hand-1 feature vector (for explanations)
+EXPLAIN_TOP_N = 4            # how many reasons to show per classification
+
+
+def explain_prediction(pred_class, vec):
+    """Turn the model's per-class typical feature ranges into plain-English
+    reasons for a prediction, ranked by what the model actually relies on."""
+    if model_bundle is None or vec is None:
+        return []
+    ranges = model_bundle.get("class_ranges", {}).get(pred_class)
+    importances = model_bundle.get("feature_importances")
+    features = model_bundle.get("features", FEATURE_NAMES)
+    if not ranges or not importances:
+        return ["(retrain the model to enable explanations)"]
+
+    ranked = sorted(features, key=lambda f: -importances.get(f, 0.0))[:EXPLAIN_TOP_N]
+    lines = []
+    for feat in ranked:
+        idx = features.index(feat)
+        val = vec[idx]
+        lo, mid, hi = ranges.get(feat, (val, val, val))
+        unit = feature_unit(feat)
+        label = feature_label(feat)
+        if lo <= val <= hi:
+            lines.append(f"{label}: {val:.0f}{unit} - typical for this grasp ({lo:.0f}-{hi:.0f}{unit})")
+        else:
+            lines.append(f"{label}: {val:.0f}{unit} - unusual for this grasp (usually {lo:.0f}-{hi:.0f}{unit})")
+    return lines
+
+# Lenient capture: collect data as long as most features are visible rather than
+# demanding all 15/15 (therapeutic use favors "detects something" over precision;
+# false-detection rate gets tightened later once enough training data exists).
+MIN_VISIBLE_FEATURES = 8
+last_known_vals = {}        # feature name -> last observed value (imputes gaps)
 
 # ---------------------------------------------------------------------------
 # RIGID-BONE MODEL
@@ -96,14 +142,11 @@ RIGID_EDGES |= {(5, 9), (9, 13), (13, 17)}
 
 CALIBRATION_SECONDS = 6
 CALIBRATION_SEGMENTS = [(9, 10), (10, 11), (11, 12)]
-KNOWN_LENGTH_CM = 7.3
+KNOWN_LENGTH_CM = 9.5
 MAX_DEVIATION = 0.25
 
 SMOOTHING_WINDOW = 15
-MAX_CV = 0.05
 MIN_VISIBILITY = 0.5
-MAX_ANGLE_STD_DEG = 3.0
-MIN_ANGLE_OBSERVABILITY = 0.5
 
 PRINT_INTERVAL = 1.0
 last_print_time = 0.0
@@ -191,7 +234,7 @@ def finalize_calibration():
 
 
 def draw_landmarks(img, detection_result):
-    global last_print_time, last_log_time
+    global last_print_time, last_log_time, last_vec
 
     if not detection_result or not detection_result.hand_landmarks:
         return
@@ -204,11 +247,13 @@ def draw_landmarks(img, detection_result):
     frame_vals = {}   # feature name -> value (hand 1 only)
     frame_ok = True   # all features stable/healthy this frame
 
-    relaxed = (recording_label is not None) or \
-            (model_bundle is not None and inference_on)
-    eff_max_cv = REC_MAX_CV if relaxed else MAX_CV
-    eff_angle_std = REC_MAX_ANGLE_STD_DEG if relaxed else MAX_ANGLE_STD_DEG
-    eff_obs = REC_MIN_ANGLE_OBSERVABILITY if relaxed else MIN_ANGLE_OBSERVABILITY
+    # Use the same lenient gates for live inference as for recording: a tight
+    # grasp occludes/jitters landmarks just as much live as it did when the
+    # training data was captured, so a stricter inference-only gate mostly
+    # just means "detect nothing" during the exact pose we care about.
+    eff_max_cv = REC_MAX_CV
+    eff_angle_std = REC_MAX_ANGLE_STD_DEG
+    eff_obs = REC_MIN_ANGLE_OBSERVABILITY
     ok_count = 0
 
     for hand_idx, (hand_landmarks, world_landmarks) in enumerate(
@@ -363,21 +408,36 @@ def draw_landmarks(img, detection_result):
                 print_lines.append(f"{handedness} | {name}: {med:.1f} deg [{tag}]")
 
         # ---- Hand 1: recording + inference from gated features ----
-        if hand_idx == 1 and frame_ok and len(frame_vals) == len(FEATURE_NAMES):
-            vec = [frame_vals[n] for n in FEATURE_NAMES]
+        if hand_idx == 1 and ok_count >= MIN_VISIBLE_FEATURES:
+            for n, v in frame_vals.items():
+                last_known_vals[n] = (now, v)          # store timestamp too
+            vec = []
+            for n in FEATURE_NAMES:
+                if n in frame_vals:
+                    vec.append(frame_vals[n])
+                else:
+                    cached = last_known_vals.get(n)
+                    if cached is None or now - cached[0] > 1.5:
+                        vec = None                     # never seen / too stale
+                        break
+                    vec.append(cached[1])
+            if vec is not None:
+                last_vec = vec
+                if recording_label and csv_writer is not None and \
+                        now - recording_start_time >= RECORD_SETTLE_SEC and \
+                        now - last_log_time >= LOG_INTERVAL and \
+                        session_counts[recording_label] < MAX_ROWS_PER_SESSION_PER_CLASS:   # <- added condition
+                    last_log_time = now
+                    session_counts[recording_label] += 1                                    # <- added line
+                    csv_writer.writerow(
+                        [session_id, f"{now:.3f}", recording_label] +
+                        [f"{v:.4f}" for v in vec])
+                    csv_writer_file.flush()
 
-            if recording_label and csv_writer is not None and \
-                    now - last_log_time >= LOG_INTERVAL:
-                last_log_time = now
-                csv_writer.writerow(
-                    [session_id, f"{now:.3f}", recording_label] +
-                    [f"{v:.4f}" for v in vec])
-                csv_writer_file.flush()
-
-            if model_bundle is not None and inference_on:
-                pred = model_bundle["model"].predict(
-                    model_bundle["scaler"].transform([vec]))[0]
-                vote_history.append((now, pred))
+                if model_bundle is not None and inference_on:
+                    pred = model_bundle["model"].predict(
+                        model_bundle["scaler"].transform([vec]))[0]
+                    vote_history.append((now, pred))
 
     # ---- Calibration timing + HUD ----
     if calibrating:
@@ -396,19 +456,22 @@ def draw_landmarks(img, detection_result):
     grasp_vote = Counter(v for _, v in vote_history).most_common(1)[0][0] \
         if vote_history else None
 
-    if model_bundle is not None and inference_on:
-        if grasp_vote is not None:
-            text, color = f"GRASP: {grasp_vote}", (255, 255, 255)
-        else:
-            text, color = (f"GRASP: -- (stable {ok_count}/{len(FEATURE_NAMES)})",
-                           (0, 165, 255))
-        cv2.putText(img, text, (20, 60), cv2.FONT_HERSHEY_SIMPLEX, 0.7, color, 2)
-    
+    explain_lines = []
+    if grasp_vote is not None and inference_on:
+        cv2.putText(img, f"GRASP: {grasp_vote}", (20, 60),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 255), 2)
+        explain_lines = explain_prediction(grasp_vote, last_vec)
+        for i, line in enumerate(explain_lines):
+            cv2.putText(img, line, (20, 90 + i * 22),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.5, (200, 255, 200), 1, cv2.LINE_AA)
+
     if recording_label:
         cv2.putText(img, f"RECORDING: {recording_label} (same key stops)",
                     (20, h - 40), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 255), 2)
         cv2.putText(img, f"stable features: {ok_count}/{len(FEATURE_NAMES)}",
                     (20, h - 15), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 255), 2)
+        cv2.putText(img, f"rows this session: {session_counts[recording_label]}",
+                    (20, h - 70), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 255), 2)
 
     if should_print:
         last_print_time = now
@@ -419,6 +482,8 @@ def draw_landmarks(img, detection_result):
             print(f"[recording: {recording_label}]")
         if grasp_vote is not None and inference_on:
             print(f"[grasp: {grasp_vote}]")
+            for line in explain_lines:
+                print(f"    - {line}")
 
         vals = [globals()[f"var{i}"] for i in range(1, 8)]
         if any(v is not None for v in vals):
@@ -427,9 +492,12 @@ def draw_landmarks(img, detection_result):
 
 def main():
     global model_bundle, inference_on, csv_writer, csv_writer_file, session_id, \
-        recording_label
+        recording_label, recording_start_time
 
-    base_options = python.BaseOptions(model_asset_path='hand_landmarker.task')
+    base_options = python.BaseOptions(
+        model_asset_path='hand_landmarker.task',
+        delegate=python.BaseOptions.Delegate.CPU,
+    )
     options = vision.HandLandmarkerOptions(
         base_options=base_options,
         running_mode=vision.RunningMode.LIVE_STREAM,
@@ -502,6 +570,8 @@ def main():
                 if key in GRASP_CLASSES:
                     lbl = GRASP_CLASSES[key]
                     recording_label = lbl if recording_label != lbl else None
+                    if recording_label:
+                        recording_start_time = time.time()
                     print("Recording:", recording_label or "stopped")
     finally:
         csv_writer_file.close()

@@ -14,6 +14,16 @@ Calibration must be done per session/person
    * '2': lateral_quadrupod
    * '3': transpalmar
    * '4': digital
+   * '5': alternate_digital
+   * '6': cross_thumb
+   * '7': dynamic_quadrupod
+   * '8': interdigital_brace
+   * '9': lateral_tripod
+   * 'a': static_quadrupod
+   * 'b': static_tripod
+   * 'c': thumb_tuck
+   * 'd': thumb_wrap
+
 
 ## Machine learning and training sessions
 
@@ -23,9 +33,11 @@ Calibration must be done per session/person
     * Press the corresponding key (0-4) as shown above to enter recording mode, keeping still for a few seconds 
     * Vary the orientation, distance from camera, pen, etc. between the bursts and record more (so that variations of the grasp can also be recognised)
     * Press the same key to stop
-    * The measurements are only recorded (as a row) while all 15 the indicators are green/stable, in which case the rows are recorded at a frequency of 10Hz
+    * The measurements are only recorded (as a row) while at least 10 of the indicators are green/stable, in which case the rows are recorded at a frequency of 10Hz
     * The live counter counts the number of stable indicators, while the unstable/poor view landmarks can be seen in the program output - use these as a guide to adjust position
+    * A session data counter also counts the number of rows of data recorded for a grasp class during the session - data logging will stop once the counter reaches 500 rows (to reduce bias in the data)
 3. Aim for more than 300 rows per grasp class (check the counts with wc -l grasp_data/*.csv )
 4. Quit the program, then run train_grasp.py to save the model 
 5. Running the main program (grasp-camera.py) again, a live prediction of the grasp class will be displayed. Click ‘m’ to toggle the live inference.
+6. Export the model for the web application by running export_model.py
 

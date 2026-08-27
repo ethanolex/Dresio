@@ -57,6 +57,15 @@ GRASP_CLASSES = {
     ord('2'): "lateral_quadrupod",
     ord('3'): "transpalmar",
     ord('4'): "digital",
+    ord('5'): "alternate_digital",
+    ord('6'): "cross_thumb",
+    ord('7'): "dynamic_quadrupod",
+    ord('8'): "interdigital_brace",
+    ord('9'): "lateral_tripod",
+    ord('a'): "static_quadrupod",
+    ord('b'): "static_tripod",
+    ord('c'): "thumb_tuck",
+    ord('d'): "thumb_wrap",
     ord('0'): "no_pen",
 }
 
@@ -80,7 +89,7 @@ RECORD_SETTLE_SEC = 0.6     # ignore frames just after toggling recording on,
 
 LOG_INTERVAL = 0.1
 RECORD_SETTLE_SEC = 0.6
-MAX_ROWS_PER_SESSION_PER_CLASS = 1500   # <- add
+MAX_ROWS_PER_SESSION_PER_CLASS = 500   # <- add
 session_counts = Counter()              # <- add
 
 recording_label = None

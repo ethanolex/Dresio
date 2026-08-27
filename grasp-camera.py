@@ -64,8 +64,8 @@ GRASP_CLASSES = {
     ord('9'): "lateral_tripod",
     ord('a'): "static_quadrupod",
     ord('b'): "static_tripod",
-    ord('c'): "thumb_tuck",
-    ord('d'): "thumb_wrap",
+    ord('d'): "thumb_tuck",
+    ord('e'): "thumb_wrap",
     ord('0'): "no_pen",
 }
 

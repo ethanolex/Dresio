@@ -672,6 +672,10 @@
   const WIN = 15, MAX_CV = 0.05, MAX_ANG_STD = 3.0, MIN_OBS = 0.5, MIN_VIS = 0.5, MAX_DEV = 0.25;
   const REC_MAX_CV = 0.10, REC_ANG_STD = 6.0, REC_MIN_OBS = 0.25;
 
+  const MIN_VISIBLE_FEATURES = 8;
+  const RECORD_SETTLE_SEC = 0.6;
+  const MAX_STALENESS_SEC = 1.5;
+
   // ----- helpers -----
   const d3 = (a, b) => Math.hypot(a.x-b.x, a.y-b.y, a.z-b.z);
   const median = a => { const s=[...a].sort((x,y)=>x-y), m=s.length>>1;
@@ -743,6 +747,9 @@
   let isDevUnlocked = false;
   let currentMode = 'user';
   let pendingDevRequest = false;
+
+  let lastKnownVals = {}; // feature -> { time: nowS, val: number }
+  let recordingStartTime = 0;
 
   const hist = {}; const H = k => hist[k] || (hist[k] = new Win(WIN));
   let calibrating=false, calibStart=0, calibBuf={}, calibrated={}, liveScale=1, isCal=false;
@@ -856,6 +863,9 @@
     if (currentMode !== 'dev' || !isDevUnlocked) return;
     const lbl = b.dataset.label;
     recording = (recording === lbl) ? null : lbl;
+    if (recording) {
+      recordingStartTime = performance.now() / 1000; // capture start time
+    }
     document.querySelectorAll('.rec').forEach(x =>
       x.classList.toggle('active', x.dataset.label === recording));
   });
@@ -925,10 +935,10 @@
 
     if (calibrating && now - calibStart >= 6000) finalizeCalibration();
 
-    const relaxed = (recording !== null || MODEL !== null);
-    const effCV  = relaxed ? REC_MAX_CV : MAX_CV;
-    const effStd = relaxed ? REC_ANG_STD : MAX_ANG_STD;
-    const effObs = relaxed ? REC_MIN_OBS : MIN_OBS;
+    // Use lenient gates constantly (matches local Python app behavior)
+    const effCV  = REC_MAX_CV;
+    const effStd = REC_ANG_STD;
+    const effObs = REC_MIN_OBS;
 
     let okCount = 0, frameOk = true, graspVote = null;
     const vals = {};
@@ -998,14 +1008,44 @@
         ctx.lineTo(hl[b].x*W, hl[b].y*HH); ctx.lineTo(hl[c].x*W, hl[c].y*HH); ctx.stroke();
       }
 
-      if (frameOk && FEATURE_NAMES.every(n => vals[n] !== undefined)){
-        const vec = FEATURE_NAMES.map(n => vals[n]);
-        lastVec = vec;                                   // <- add
-        if (recording && nowS - lastLog >= 0.1){
-          lastLog = nowS;
-          rows.push([sessionId, nowS.toFixed(3), recording, vec]);
+      // Update lastKnownVals with fresh values from this frame
+      for (const n in vals) {
+        if (vals[n] !== undefined) {
+          lastKnownVals[n] = { time: nowS, val: vals[n] };
         }
-        if (MODEL) { votes.push([nowS, predict(vec)]); }
+      }
+
+      // Lenient gate: proceed if we have at least 8 stable features
+      if (okCount >= MIN_VISIBLE_FEATURES) {
+        let vec = [];
+        let vecValid = true;
+        
+        // Build the feature vector, imputing missing values from cache
+        for (const n of FEATURE_NAMES) {
+          if (vals[n] !== undefined) {
+            vec.push(vals[n]);
+          } else {
+            const cached = lastKnownVals[n];
+            if (!cached || (nowS - cached.time > MAX_STALENESS_SEC)) {
+              vecValid = false; // too stale or never seen
+              break;
+            }
+            vec.push(cached.val);
+          }
+        }
+
+        if (vecValid) {
+          lastVec = vec;
+          // Record data (respecting settle time)
+          if (recording && (nowS - recordingStartTime >= RECORD_SETTLE_SEC) && (nowS - lastLog >= 0.1)) {
+            lastLog = nowS;
+            rows.push([sessionId, nowS.toFixed(3), recording, vec]);
+          }
+          // Run inference
+          if (MODEL) {
+            votes.push([nowS, predict(vec)]);
+          }
+        }
       }
     }
 
